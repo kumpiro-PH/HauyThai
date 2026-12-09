@@ -2,7 +2,6 @@
 """THAI LOTTERY AI - Streamlit dashboard aligned with LAO DEVELOPMENT AI layout."""
 from pathlib import Path
 from collections import Counter
-import csv
 import io
 import tempfile
 
@@ -12,7 +11,7 @@ import streamlit as st
 from thai_engine import (
     from_thai_csv, from_thai_web, save_thai_csv, dedupe_thai,
     expand_prize_rows, rank_thai, thai_backtest_comparison, kind,
-    rank_sets, rank_daily_sets, rank_hybrid_sets, WEEKDAY_NAMES,
+    rank_daily_sets, rank_hybrid_sets, WEEKDAY_NAMES,
 )
 
 st.set_page_config(
@@ -52,22 +51,38 @@ div[data-testid="stMetric"] {background: var(--secondary-background-color); padd
 
 
 def normalize_rows(rows):
-    return dedupe_thai(rows or [])
+    if not rows:
+        return []
+    return dedupe_thai(rows)
+
+
+def set_rows_state(rows, source_label):
+    st.session_state.thai_rows_all = normalize_rows(rows)
+    st.session_state.thai_source = source_label
+    st.session_state.thai_rows_initialized = True
 
 
 def get_rows():
-    if "thai_rows_all" not in st.session_state:
+    if not st.session_state.get("thai_rows_initialized", False):
         if DEFAULT_CSV.exists():
-            st.session_state.thai_rows_all = normalize_rows(from_thai_csv(str(DEFAULT_CSV)))
-            st.session_state.thai_source = "history_thai.csv ใน Repository"
+            try:
+                loaded = from_thai_csv(str(DEFAULT_CSV))
+                set_rows_state(loaded, "history_thai.csv ใน Repository")
+            except Exception as exc:
+                st.session_state.thai_rows_all = []
+                st.session_state.thai_source = f"โหลดไฟล์เริ่มต้นไม่สำเร็จ: {type(exc).__name__}: {exc}"
+                st.session_state.thai_rows_initialized = True
         else:
-            st.session_state.thai_rows_all = []
-            st.session_state.thai_source = "ยังไม่ได้โหลดข้อมูล"
-    return st.session_state.thai_rows_all
+            set_rows_state([], "ยังไม่ได้โหลดข้อมูล")
+    return st.session_state.get("thai_rows_all", [])
 
 
 def load_uploaded(uploaded):
-    text = uploaded.getvalue().decode("utf-8-sig")
+    raw = uploaded.getvalue()
+    try:
+        text = raw.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        text = raw.decode("cp874")
     with tempfile.NamedTemporaryFile(mode="w", suffix=".csv", encoding="utf-8-sig", delete=False) as tmp:
         tmp.write(text)
         tmp_path = Path(tmp.name)
@@ -77,18 +92,24 @@ def load_uploaded(uploaded):
         tmp_path.unlink(missing_ok=True)
 
 
+def unpack_web_result(result):
+    if isinstance(result, tuple):
+        if len(result) == 2:
+            return result[0], result[1] or "ThaiORC"
+        if len(result) == 1:
+            return result[0], "ThaiORC"
+    return result, "ThaiORC"
+
+
 def position_labels(length):
-    if length == 6:
-        return ["แสน", "หมื่น", "พัน", "ร้อย", "สิบ", "หน่วย"]
-    if length == 5:
-        return ["หมื่น", "พัน", "ร้อย", "สิบ", "หน่วย"]
-    if length == 4:
-        return ["พัน", "ร้อย", "สิบ", "หน่วย"]
-    if length == 3:
-        return ["ร้อย", "สิบ", "หน่วย"]
-    if length == 2:
-        return ["สิบ", "หน่วย"]
-    return [f"หลักที่ {i + 1}" for i in range(length)]
+    mapping = {
+        6: ["แสน", "หมื่น", "พัน", "ร้อย", "สิบ", "หน่วย"],
+        5: ["หมื่น", "พัน", "ร้อย", "สิบ", "หน่วย"],
+        4: ["พัน", "ร้อย", "สิบ", "หน่วย"],
+        3: ["ร้อย", "สิบ", "หน่วย"],
+        2: ["สิบ", "หน่วย"],
+    }
+    return mapping.get(length, [f"หลักที่ {i + 1}" for i in range(length)])
 
 
 def rows_to_frame(rows):
@@ -104,15 +125,19 @@ def rows_to_frame(rows):
 
 
 def rank_frame(items):
+    if not items:
+        return pd.DataFrame(columns=["อันดับ", "หมายเลข", "คะแนน", "รูปแบบ"])
     return pd.DataFrame([{
-        "อันดับ": i, "หมายเลข": x["number"], "คะแนน": x["score"], "รูปแบบ": x["type"]
+        "อันดับ": i,
+        "หมายเลข": x["number"],
+        "คะแนน": x["score"],
+        "รูปแบบ": x["type"],
     } for i, x in enumerate(items, 1)])
 
 
 def prize_observations(rows, field):
-    """Convert one prize group to independent observations for the shared engines."""
     expanded = expand_prize_rows(rows, field)
-    return [{**r, "analysis": r["value"]} for r in expanded]
+    return [{**r, "analysis": r["value"]} for r in expanded if r.get("value")]
 
 
 def digit_profile(rows, field):
@@ -120,8 +145,11 @@ def digit_profile(rows, field):
     if not observations:
         return [], Counter(), []
     counts = Counter("".join(x["analysis"] for x in observations))
-    positions = [Counter(x["analysis"][i] for x in observations)
-                 for i in range(len(observations[0]["analysis"]))]
+    max_len = max(len(x["analysis"]) for x in observations)
+    positions = [
+        Counter(x["analysis"][i] for x in observations if len(x["analysis"]) > i)
+        for i in range(max_len)
+    ]
     ranked = sorted(counts.items(), key=lambda x: (-x[1], x[0]))
     return positions, counts, ranked
 
@@ -150,24 +178,24 @@ with st.sidebar:
     uploaded = st.file_uploader("นำเข้าไฟล์ CSV", type=["csv"])
     if uploaded is not None and st.button("ใช้ไฟล์ CSV ที่เลือก", use_container_width=True):
         try:
-            st.session_state.thai_rows_all = load_uploaded(uploaded)
-            st.session_state.thai_source = f"CSV Upload: {uploaded.name}"
-            st.success(f"โหลดข้อมูล {len(st.session_state.thai_rows_all):,} งวดแล้ว")
+            parsed_rows = load_uploaded(uploaded)
+            set_rows_state(parsed_rows, f"CSV Upload: {uploaded.name}")
+            st.success(f"โหลดข้อมูล {len(all_rows):,} งวดแล้ว")
             st.rerun()
         except Exception as exc:
             st.error(f"อ่าน CSV ไม่สำเร็จ: {type(exc).__name__}: {exc}")
     if st.button("UPDATE DATA · ThaiORC", use_container_width=True, type="primary"):
         try:
             with st.spinner("กำลังดึงและตรวจสอบข้อมูลจาก ThaiORC..."):
-                fresh, source = from_thai_web(10, 50)
-                st.session_state.thai_rows_all = normalize_rows(fresh)
-                st.session_state.thai_source = f"ThaiORC: {source}"
+                web_result = from_thai_web(10, 50)
+                fresh, source = unpack_web_result(web_result)
+                set_rows_state(fresh, f"ThaiORC: {source}")
                 st.success(f"อัปเดตสำเร็จ {len(st.session_state.thai_rows_all):,} งวด")
                 st.rerun()
         except Exception as exc:
             st.error(f"อัปเดตไม่สำเร็จ: {type(exc).__name__}: {exc}")
 
-all_rows = normalize_rows(st.session_state.thai_rows_all)
+all_rows = get_rows()
 if selected_day == "all":
     rows_selected = all_rows
 else:
@@ -235,14 +263,21 @@ with tabs[1]:
             for label, counts in zip(pos_names, positions):
                 sorted_digits = sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))
                 top1_d, top1_c = sorted_digits[0]
-                top2_d, top2_c = sorted_digits[1]
+                if len(sorted_digits) > 1:
+                    top2_d, top2_c = sorted_digits[1]
+                    top2_text = f"{top2_d} ({top2_c})"
+                    combo_text = f"{top1_d} / {top2_d}"
+                else:
+                    top2_d, top2_c = top1_d, 0
+                    top2_text = "-"
+                    combo_text = f"{top1_d}"
                 top1_digits.append(top1_d)
                 top2_digits.append(top2_d)
                 pos_top_rows.append({
                     "หลัก": label,
                     "เด่น 1": f"{top1_d} ({top1_c})",
-                    "เด่น 2": f"{top2_d} ({top2_c})",
-                    "ชุดเด่นหลัก": f"{top1_d} / {top2_d}",
+                    "เด่น 2": top2_text,
+                    "ชุดเด่นหลัก": combo_text,
                 })
             st.dataframe(pd.DataFrame(pos_top_rows), use_container_width=True, hide_index=True)
 
@@ -260,8 +295,11 @@ with tabs[1]:
         for label, field in PRIZE_FIELDS:
             with st.expander(label, expanded=(field == selected_prize)):
                 try:
-                    st.dataframe(rank_frame(rank_thai(rows_selected, field, 10, "historical")),
-                                 use_container_width=True, hide_index=True)
+                    st.dataframe(
+                        rank_frame(rank_thai(rows_selected, field, 10, "historical")),
+                        use_container_width=True,
+                        hide_index=True,
+                    )
                 except ValueError as exc:
                     st.warning(str(exc))
 
@@ -279,13 +317,20 @@ with tabs[2]:
                 try:
                     with left:
                         st.markdown("**DAILY ENGINE · TOP 10**")
-                        st.dataframe(rank_frame(rank_daily_sets(daily_data, "analysis", 10, 20)),
-                                     use_container_width=True, hide_index=True)
+                        st.dataframe(
+                            rank_frame(rank_daily_sets(daily_data, "analysis", 10, 20)),
+                            use_container_width=True,
+                            hide_index=True,
+                        )
                     with right:
                         st.markdown("**HYBRID ENGINE · TOP 10**")
-                        st.dataframe(rank_frame(rank_hybrid_sets(
-                            historical_data, daily_data, "analysis", 10, 20, .60
-                        )), use_container_width=True, hide_index=True)
+                        st.dataframe(
+                            rank_frame(rank_hybrid_sets(
+                                historical_data, daily_data, "analysis", 10, 20, .60
+                            )),
+                            use_container_width=True,
+                            hide_index=True,
+                        )
                 except ValueError as exc:
                     st.warning(str(exc))
 
@@ -298,14 +343,19 @@ with tabs[3]:
         counts = Counter(kind(x["analysis"]) for x in samples)
         total = len(samples)
         st.dataframe(pd.DataFrame([
-            {"รูปแบบ": pattern, "จำนวน": counts[pattern],
-             "สัดส่วน": f"{counts[pattern] / total:.2%}" if total else "0.00%"}
+            {
+                "รูปแบบ": pattern,
+                "จำนวน": counts[pattern],
+                "สัดส่วน": f"{counts[pattern] / total:.2%}" if total else "0.00%",
+            }
             for pattern in ["เลขเดี่ยว", "เบิ้ล", "เบิ้ลคู่", "มีตอง", "ตอง", "เหมือนกันทั้งหมด"]
         ]), use_container_width=True, hide_index=True)
         st.markdown("**ชุดเลขซ้ำที่จัดอันดับได้**")
         try:
-            doubles = [x for x in rank_thai(rows_selected, selected_prize, 100, "historical")
-                       if x["type"] in ("เบิ้ล", "เบิ้ลคู่", "มีตอง", "ตอง", "เหมือนกันทั้งหมด")]
+            doubles = [
+                x for x in rank_thai(rows_selected, selected_prize, 100, "historical")
+                if x["type"] in ("เบิ้ล", "เบิ้ลคู่", "มีตอง", "ตอง", "เหมือนกันทั้งหมด")
+            ]
             st.dataframe(rank_frame(doubles), use_container_width=True, hide_index=True)
         except ValueError as exc:
             st.warning(str(exc))
@@ -339,20 +389,20 @@ with tabs[4]:
             results = thai_backtest_comparison(rows_selected, 10, test_count)
             table = []
             for name, item in results.items():
-                tested = item["tested"]
+                tested = item.get("tested", 0)
                 ai_rate = f'{item["ai_rate"]:.2%}' if tested else "ไม่มีข้อมูล"
                 random_rate = f'{item["random_rate"]:.2%}' if tested else "ไม่มีข้อมูล"
                 delta = f'{(item["ai_rate"] - item["random_rate"]):+.2%}' if tested else "ไม่มีข้อมูล"
                 table.append({
                     "ประเภทรางวัล": name,
-                    "AI ถูก": f'{item["ai_hits"]}/{tested}',
+                    "AI ถูก": f'{item.get("ai_hits", 0)}/{tested}',
                     "AI อัตราตรง": ai_rate,
-                    "Random ถูก": f'{item["random_hits"]}/{tested}',
+                    "Random ถูก": f'{item.get("random_hits", 0)}/{tested}',
                     "Random อัตราตรง": random_rate,
                     "AI − Random": delta,
                 })
             st.dataframe(pd.DataFrame(table), use_container_width=True, hide_index=True)
-            tested_values = [item["tested"] for item in results.values()]
+            tested_values = [item.get("tested", 0) for item in results.values()]
             actual_done = max(tested_values, default=0)
             st.caption(
                 f"วันที่เลือก: {selected_label} · เลือกทดสอบ {test_count} งวด · "
