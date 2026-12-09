@@ -1,12 +1,15 @@
 # -*- coding: utf-8 -*-
 from datetime import date
 import re
+from typing import Dict, List, Optional, Tuple
+
 from bs4 import BeautifulSoup
+import certifi
 import requests
 
 DEFAULT_THAIORC_URL = "https://lotto.thaiorc.com/thai/lottery.php"
 
-THAI_MONTHS = {
+THAI_MONTHS: Dict[str, int] = {
     "มกราคม": 1, "ม.ค.": 1,
     "กุมภาพันธ์": 2, "ก.พ.": 2,
     "มีนาคม": 3, "มี.ค.": 3,
@@ -34,7 +37,7 @@ def _decode_response(resp: requests.Response) -> str:
     return raw.decode("utf-8", errors="replace")
 
 
-def _parse_thai_date(text: str) -> date | None:
+def _parse_thai_date(text: str) -> Optional[date]:
     """แปลงข้อความวันที่ไทย เช่น '1 ธันวาคม 2569' หรือ '01/12/2569' เป็น datetime.date"""
     m_slash = re.search(r"(\d{1,2})/(\d{1,2})/(\d{4})", text)
     if m_slash:
@@ -62,11 +65,10 @@ def _parse_thai_date(text: str) -> date | None:
     return None
 
 
-def fetch_thaiorc_rows(url: str = DEFAULT_THAIORC_URL, timeout: int = 15) -> tuple[list[dict], str]:
-    """
-    ดึงข้อมูลผลสลากจากหน้าเว็บ ThaiORC
-    หมายเหตุ: ควรตรวจสอบ key ของ dict ให้ตรงกับที่ dedupe_thai / save_thai_csv ใน thai_engine.py คาดหวัง
-    """
+def fetch_thaiorc_rows(
+    url: str = DEFAULT_THAIORC_URL,
+    timeout: int = 15,
+) -> Tuple[List[Dict], str]:
     headers = {
         "User-Agent": (
             "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
@@ -74,7 +76,7 @@ def fetch_thaiorc_rows(url: str = DEFAULT_THAIORC_URL, timeout: int = 15) -> tup
         ),
         "Accept-Language": "th-TH,th;q=0.9,en;q=0.8",
     }
-    resp = requests.get(url, headers=headers, timeout=timeout)
+    resp = requests.get(url, headers=headers, timeout=timeout, verify=certifi.where())
     resp.raise_for_status()
 
     html = _decode_response(resp)
@@ -84,7 +86,6 @@ def fetch_thaiorc_rows(url: str = DEFAULT_THAIORC_URL, timeout: int = 15) -> tup
 
     draw_date = _parse_thai_date(joined_text)
 
-    # ตัวอย่างการดึงชุดตัวเลขตามความยาวหลัก (ปรับ selector ให้ตรงกับโครงสร้างตารางจริงของหน้าเว็บ)
     six_matches = re.findall(r"\b\d{6}\b", joined_text)
     three_matches = re.findall(r"\b\d{3}\b", joined_text)
     two_matches = re.findall(r"\b\d{2}\b", joined_text)
@@ -100,3 +101,13 @@ def fetch_thaiorc_rows(url: str = DEFAULT_THAIORC_URL, timeout: int = 15) -> tup
     }
     rows = [row] if row["date"] and row["six"] else []
     return rows, url
+
+
+if __name__ == "__main__":
+    try:
+        data, src = fetch_thaiorc_rows()
+        print("Source:", src)
+        print("Rows count:", len(data))
+        print("Data:", data)
+    except Exception as exc:
+        print("Error:", type(exc).__name__, exc)
