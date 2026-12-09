@@ -4,7 +4,6 @@ from pathlib import Path
 from collections import Counter
 import csv
 import io
-import tempfile
 
 import pandas as pd
 import streamlit as st
@@ -68,27 +67,9 @@ def get_rows():
 
 def load_uploaded(uploaded):
     text = uploaded.getvalue().decode("utf-8-sig")
-    with tempfile.NamedTemporaryFile(mode="w", suffix=".csv", encoding="utf-8-sig", delete=False) as tmp:
-        tmp.write(text)
-        tmp_path = Path(tmp.name)
-    try:
-        return normalize_rows(from_thai_csv(str(tmp_path)))
-    finally:
-        tmp_path.unlink(missing_ok=True)
-
-
-def position_labels(length):
-    if length == 6:
-        return ["แสน", "หมื่น", "พัน", "ร้อย", "สิบ", "หน่วย"]
-    if length == 5:
-        return ["หมื่น", "พัน", "ร้อย", "สิบ", "หน่วย"]
-    if length == 4:
-        return ["พัน", "ร้อย", "สิบ", "หน่วย"]
-    if length == 3:
-        return ["ร้อย", "สิบ", "หน่วย"]
-    if length == 2:
-        return ["สิบ", "หน่วย"]
-    return [f"หลักที่ {i + 1}" for i in range(length)]
+    tmp = Path("/tmp/history_thai_upload.csv")
+    tmp.write_text(text, encoding="utf-8-sig")
+    return normalize_rows(from_thai_csv(str(tmp)))
 
 
 def rows_to_frame(rows):
@@ -186,6 +167,7 @@ c3.metric("ผลล่าสุดในฐานข้อมูล", latest["s
 c4.metric("วันที่ล่าสุด", latest["date"].strftime("%d/%m/%Y"))
 st.caption(f"แหล่งข้อมูล: {st.session_state.get('thai_source', '')}")
 
+# Match the same six-tab navigation pattern as LAO DEVELOPMENT AI.
 tabs = st.tabs(["ภาพรวม", "AI Analysis", "Daily + Hybrid", "Double Engine", "Backtest", "ฐานข้อมูล"])
 
 with tabs[0]:
@@ -220,42 +202,11 @@ with tabs[1]:
             f'2 ตัวบน `{latest_day["six"][-2:]}` · '
             f'เลขท้าย 2 ตัว (รางวัลจริง) `{latest_day["last2"]}`'
         )
-        if positions:
-            pos_names = position_labels(len(positions))
-            st.markdown(f"**ความถี่รายหลัก · {selected_prize_label}**")
-            st.dataframe(pd.DataFrame([
-                {"ตำแหน่ง": label, **{d: counts[d] for d in "0123456789"}}
-                for label, counts in zip(pos_names, positions)
-            ]), use_container_width=True, hide_index=True)
-
-            st.markdown("**แยกเลขเด่นรายหลัก (Top 2 ต่อหลัก)**")
-            pos_top_rows = []
-            top1_digits = []
-            top2_digits = []
-            for label, counts in zip(pos_names, positions):
-                sorted_digits = sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))
-                top1_d, top1_c = sorted_digits[0]
-                top2_d, top2_c = sorted_digits[1]
-                top1_digits.append(top1_d)
-                top2_digits.append(top2_d)
-                pos_top_rows.append({
-                    "หลัก": label,
-                    "เด่น 1": f"{top1_d} ({top1_c})",
-                    "เด่น 2": f"{top2_d} ({top2_c})",
-                    "ชุดเด่นหลัก": f"{top1_d} / {top2_d}",
-                })
-            st.dataframe(pd.DataFrame(pos_top_rows), use_container_width=True, hide_index=True)
-
-            top1_combo = "".join(top1_digits)
-            top2_combo = "".join(top2_digits)
-            s1, s2, s3 = st.columns(3)
-            s1.metric(f"ชุด {len(positions)} ตัว เด่น 1 (เรียงตามหลัก)", top1_combo)
-            s2.metric(f"ชุด {len(positions)} ตัว เด่น 2 (เรียงตามหลัก)", top2_combo)
-            if len(positions) >= 3:
-                s3.metric("เด่น 3 ตัวท้าย (ร้อย-สิบ-หน่วย)", f"{''.join(top1_digits[-3:])} / {''.join(top2_digits[-3:])}")
-            else:
-                s3.metric("เด่น 2 ตัวท้าย (สิบ-หน่วย)", f"{''.join(top1_digits[-2:])} / {''.join(top2_digits[-2:])}")
-
+        st.markdown("**ความถี่รายหลัก**")
+        st.dataframe(pd.DataFrame([
+            {"ตำแหน่ง": f"หลักที่ {i+1}", **{d: counts[d] for d in "0123456789"}}
+            for i, counts in enumerate(positions)
+        ]), use_container_width=True, hide_index=True)
         st.markdown("**ผลจัดอันดับแยกตามประเภทรางวัล**")
         for label, field in PRIZE_FIELDS:
             with st.expander(label, expanded=(field == selected_prize)):
